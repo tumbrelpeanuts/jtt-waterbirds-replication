@@ -19,7 +19,8 @@ OUT = "results/CUB/main"
 MARGIN = 3.0          # equivalence margin, percentage points (fixed before running)
 GROUPS = {0: "landbird/land", 1: "landbird/water", 2: "waterbird/land", 3: "waterbird/water"}
 ACC = [f"avg_acc_group:{g}" for g in GROUPS]
-NAMES = {"erm": "ERM", "cb": "Class-balanced ERM", "jtt": "JTT", "mr": "Matched random"}
+NAMES = {"erm": "ERM", "cb": "Class-balanced ERM", "jtt": "JTT", "mr": "Matched random",
+         "cbsub": "Class-balanced ERM, subsampled (exploratory)"}
 TRAIN_COUNTS = {"landbird/land": 3498, "landbird/water": 184, "waterbird/land": 56, "waterbird/water": 1057}
 SAME_SETTING = "lr1e-05_wd1"   # JTT's setting in the paper (lr 1e-5, wd 1); secondary comparison only
 
@@ -93,7 +94,9 @@ def main():
     for arm, name in NAMES.items():
         s = sel[sel.arm == arm].sort_values("seed")
         if s.empty:
-            L.append(f"| {name} | 0 | | | | |"); continue
+            if arm != "cbsub":            # the exploratory arm only appears once it has runs
+                L.append(f"| {name} | 0 | | | | |")
+            continue
         per = ", ".join(f"s{r.seed}: {r.test_worst:.1f}" for r in s.itertuples())
         cfgs = ", ".join(f"s{r.seed}: {r.cfg} @ep{r.epoch}" for r in s.itertuples())
         L.append(f"| {name} | {len(s)} | {ms(s.test_worst)} | {ms(s.test_avg)} | {per} | {cfgs} |")
@@ -125,6 +128,32 @@ def main():
         L += [f"Verdict: **{v}**.", ""]
     else:
         L += ["Not enough finished runs yet.", ""]
+
+    # ---- exploratory (added after the main results): class balancing by subsampling
+    if "cbsub" in W:
+        L += ["## Exploratory: does subsampled class balancing close more than half of the ERM→JTT gap?", "",
+              "Added after the main results, to check whether the class-balancing result depends on upsampling. "
+              "Same fraction-closed rule as the main hypothesis, but not part of the planned analysis.", ""]
+        if all(a in W for a in ("erm", "cbsub", "jtt")):
+            w = W[["erm", "cbsub", "jtt"]].dropna()
+            gap = w.jtt - w.erm
+            frac = (w.cbsub - w.erm) / gap
+            ratio = (w.cbsub.mean() - w.erm.mean()) / (w.jtt.mean() - w.erm.mean())
+            L.append("| seed | ERM | CB subsampled | JTT | JTT−ERM gap | fraction closed |")
+            L.append("|---|---|---|---|---|---|")
+            for s_ in w.index:
+                L.append(f"| {s_} | {w.erm[s_]:.1f} | {w.cbsub[s_]:.1f} | {w.jtt[s_]:.1f} | {gap[s_]:.1f} | {frac[s_]:.2f} |")
+            L += ["", f"Fraction of gap closed, from the means: **{ratio:.2f}**  (per seed: "
+                  + ", ".join(f"{f:.2f}" for f in frac) + ")"]
+            if len(w) >= 2 and (frac > 0.5).all() and ratio > 0.5:
+                v = "closes more than half the gap in every seed"
+            elif len(w) >= 2 and (frac <= 0.5).all() and ratio <= 0.5:
+                v = "closes at most half the gap in every seed"
+            else:
+                v = "mixed across seeds, or too few seeds"
+            L += [f"Result: **{v}**.", ""]
+        else:
+            L += ["Not enough finished runs yet.", ""]
 
     # ---- mechanism hypothesis (equivalence test, paired by seed: same error set)
     L += [f"## Mechanism hypothesis: is JTT within ±{MARGIN:g} points of matched random upweighting?", ""]

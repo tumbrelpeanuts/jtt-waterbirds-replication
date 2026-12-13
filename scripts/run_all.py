@@ -6,6 +6,9 @@ Arms
   jtt  : JTT, upsampling the ERM model's training mistakes at epoch T by lambda.
   mr   : matched random. Same number of landbirds/waterbirds as JTT's error set, but random ones.
   repl : one JTT run at the paper's best setting for REPL_EPOCHS epochs (replication + cap check).
+  cbsub: EXPLORATORY, added after the main results: class-balanced ERM by subsampling. Trains on all
+         1113 training waterbirds plus a random 1113 training landbirds (a new draw per seed, shared
+         across lr/wd settings); validation and test sets are unchanged. Not part of either hypothesis.
 
 Usage (from /workspace/jtt, inside tmux):
   python run_all.py              start, or resume after a crash/restart (finished runs are kept)
@@ -24,6 +27,7 @@ LR_WD       = [(1e-3, 1e-4), (1e-4, 1e-1), (1e-5, 1.0)]   # paper Table 10
 LAMBDAS     = [20, 50, 100]            # JTT / matched-random upweight grid (paper)
 T           = 60                       # epoch whose training mistakes form the error set (paper)
 CB_UPWEIGHT = 2                        # each waterbird appears 3x -> 3339 vs 3682 landbirds
+N_WATERBIRD_TRAIN = 1113               # cbsub keeps all of these and the same number of landbirds
 REPL        = dict(lr=1e-5, wd=1.0, lam=100, seed=0)       # paper's best JTT setting
 REPL_EPOCHS = 300
 AUTO_SHUTDOWN = True                   # stop the pod when everything is finished
@@ -58,15 +62,16 @@ class Job:
         self.dir = os.path.join(OUT, "runs", self.name)
         self.log_dir = os.path.join(self.dir, "model_outputs")
         self.state, self.proc, self.gpu, self.n_aug = "pending", None, None, 0
+        self.meta_csv, self.n_train = "metadata.csv", N_TRAIN   # cbsub: its own subsampled metadata file
 
     def cost(self):                           # images processed over the whole run
-        return self.epochs * (N_TRAIN + self.lam * self.n_aug + N_EVAL)
+        return self.epochs * (self.n_train + self.lam * self.n_aug + N_EVAL)
 
     def command(self, meta_path=None, aug_col=None):
         c = [sys.executable, "run_expt.py", "-s", "confounder", "-d", "CUB",
              "-t", "waterbird_complete95", "-c", "forest2water2", "--root_dir", "./cub",
              "--batch_size", "64", "--model", "resnet50", "--use_bert_params", "0",
-             "--loss_type", "erm", "--metadata_csv_name", "metadata.csv",
+             "--loss_type", "erm", "--metadata_csv_name", self.meta_csv,
              "--n_epochs", str(self.epochs), "--lr", str(self.lr), "--weight_decay", str(self.wd),
              "--seed", str(self.seed), "--log_dir", self.log_dir,
              "--save_step", "100000000",          # no periodic model checkpoints (saves ~1.4 GB/run)
@@ -98,7 +103,31 @@ def build_jobs():
     for j in jobs:
         if j.arm == "cb":
             j.n_aug = 1113
+    for seed in SEEDS:                     # exploratory arm, added after the main results
+        for lr, wd in LR_WD:
+            j = Job("cbsub", lr, wd, seed, EPOCHS)
+            j.meta_csv, j.n_train = cbsub_csv_name(seed), 2 * N_WATERBIRD_TRAIN
+            jobs.append(j)
     return jobs
+
+
+def cbsub_csv_name(seed):
+    return f"metadata_cbsub_s{seed}.csv"   # lives in DATA_DIR: the repo reads --metadata_csv_name from there
+
+
+def write_cbsub_metadata(meta):
+    """All val/test rows, all training waterbirds, and a random equal number of training landbirds.
+    Written once per seed and never overwritten, so a resumed run trains on the same subset."""
+    train = meta[meta["split"] == 0]
+    wb, lb = train.index[train["y"] == 1], train.index[train["y"] == 0]
+    assert len(wb) == N_WATERBIRD_TRAIN, f"expected {N_WATERBIRD_TRAIN} training waterbirds, got {len(wb)}"
+    for seed in SEEDS:
+        path = os.path.join(DATA_DIR, cbsub_csv_name(seed))
+        if os.path.exists(path):
+            continue
+        rng = np.random.default_rng([seed, 1000])
+        keep = rng.choice(lb, len(wb), replace=False)
+        meta.drop(index=lb.difference(keep)).to_csv(path, index=False)
 
 
 # ---------------------------------------------------------------- error sets
@@ -244,6 +273,7 @@ def run(n_gpus):
     cb = meta[meta["split"] == 0].copy()
     cb["is_waterbird"] = (cb["y"] == 1).astype(int)
     cb.to_csv(os.path.join(OUT, "cb_metadata.csv"), index=False)
+    write_cbsub_metadata(meta)
 
     jobs = build_jobs()
     erm, errsets = recover(jobs)
