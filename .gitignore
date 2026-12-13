@@ -1,0 +1,39 @@
+# Dataset (download it with scripts/get_waterbirds_hf.py instead)
+cub/
+waterbird_complete95_forest2water2/
+*.tar.gz
+
+# Upstream JTT code (cloned by setup_pod.sh, not redistributed here)
+jtt/
+
+# Model checkpoints
+*.pth
+*.pt
+*.ckpt
+
+# Per-run training outputs (per-epoch predictions, logs, error sets)
+results/CUB/
+runs/
+errorsets/
+output_*_epoch_*.csv
+model_outputs/
+cb_metadata.csv
+status.txt
+wandb/
+
+# Secrets and local environment
+.env
+.env.*
+*.key
+*.pem
+.netrc
+.huggingface/
+.cache/
+
+# Python / Jupyter / macOS clutter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
